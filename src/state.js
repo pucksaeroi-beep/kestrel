@@ -19,6 +19,7 @@ const DEFAULTS = {
   editProvider: '', editModel: '',                   // ⌘K — empty means "same as chat"
   autocomplete: false, completeProvider: 'anthropic', completeModel: 'claude-haiku-5-5',
   terminalFontSize: 12.5, claudeCommand: 'claude', systemPrompt: '',
+  watchFiles: true, untitledLanguage: 'markdown', mdTheme: 'auto',
 };
 export const set = (k) => (S.settings[k] ?? DEFAULTS[k]);
 

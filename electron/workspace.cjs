@@ -18,8 +18,13 @@ function run(cmd, args, cwd, opts = {}) {
   });
 }
 
-function createWorkspace(rootDir) {
+/**
+ * A folder workspace, or a "loose files" one (files opened on their own from Finder): its root is
+ * their folder, but only `only` (names of files directly in it) are listed, searched and shown.
+ */
+function createWorkspace(rootDir, { only } = {}) {
   const root = path.resolve(rootDir);
+  const loose = only ? new Set(only) : null;
   const inside = (p) => {
     const abs = path.resolve(root, String(p || ''));
     if (abs !== root && !abs.startsWith(root + path.sep)) throw new Error('Path is outside the workspace: ' + p);
@@ -29,7 +34,8 @@ function createWorkspace(rootDir) {
 
   async function list(dir = '') {
     const abs = inside(dir);
-    const ents = await fsp.readdir(abs, { withFileTypes: true });
+    let ents = await fsp.readdir(abs, { withFileTypes: true });
+    if (loose) ents = abs === root ? ents.filter((e) => loose.has(e.name)) : [];
     const out = [];
     for (const e of ents) {
       if (e.name === '.DS_Store' || e.name === '.git') continue;
@@ -64,6 +70,7 @@ function createWorkspace(rootDir) {
     if (fs.existsSync(abs)) throw new Error(`"${p}" already exists`);
     if (dir) await fsp.mkdir(abs, { recursive: true });
     else { await fsp.mkdir(path.dirname(abs), { recursive: true }); await fsp.writeFile(abs, ''); }
+    addLoose(rel(abs));
     return rel(abs);
   }
 
@@ -72,13 +79,27 @@ function createWorkspace(rootDir) {
     if (fs.existsSync(b)) throw new Error(`"${to}" already exists`);
     await fsp.mkdir(path.dirname(b), { recursive: true });
     await fsp.rename(a, b);
+    if (loose?.delete(rel(a))) addLoose(rel(b));
     return rel(b);
   }
 
-  async function isGit() { return (await run('git', ['rev-parse', '--is-inside-work-tree'], root)).out.trim() === 'true'; }
+  /** loose workspaces: show one more file of the folder (only files directly in it) */
+  function addLoose(name) { if (loose && name && !name.includes('/')) loose.add(name); }
+  /** true when a path belongs to this workspace (for loose ones: a listed file) */
+  const owns = (abs) => {
+    const r = path.relative(root, abs);
+    if (!r || r.startsWith('..') || path.isAbsolute(r)) return false;
+    return !loose || loose.has(r.split(path.sep).join('/'));
+  };
+
+  async function isGit() {
+    if (loose) return false;
+    return (await run('git', ['rev-parse', '--is-inside-work-tree'], root)).out.trim() === 'true';
+  }
 
   /** All files for quick-open: git ls-files when possible (honours .gitignore), otherwise a bounded walk. */
   async function files() {
+    if (loose) return [...loose].filter((f) => fs.existsSync(path.join(root, f)));
     if (await isGit()) {
       const r = await run('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], root);
       if (r.code === 0) return r.out.split('\0').filter(Boolean).filter((f) => fs.existsSync(path.join(root, f))).slice(0, 100000);
@@ -148,7 +169,8 @@ function createWorkspace(rootDir) {
     return r.code === 0 ? r.out : null;
   }
 
-  return { root, inside, rel, list, read, write, create, rename, files, search, gitStatus, gitHead, isGit };
+  return { root, inside, rel, list, read, write, create, rename, files, search, gitStatus, gitHead, isGit, addLoose, owns,
+    get loose() { return loose ? [...loose] : null; } };
 }
 
 function globToRe(g) {

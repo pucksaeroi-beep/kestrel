@@ -11,19 +11,24 @@ let host, list, selected = null, editing = null;
 export function mount(el) {
   host = el;
   list = h('div', { class: 'tree', tabindex: '0', onkeydown: keys });
-  el.append(
+  const loose = S.ws?.loose;
+  el.append(...[
     h('div', { class: 'side-head' },
-      h('span', { class: 'side-title' }, S.ws?.name || 'Explorer'),
+      h('span', { class: 'side-title', title: loose ? S.ws.root.replace(S.home, '~') : '' }, loose ? 'Open Files' : S.ws?.name || 'Explorer'),
       h('div', { class: 'side-actions' },
         h('button', { class: 'ibtn', title: 'New File', onclick: () => startCreate(false) }, icon('newFile')),
         h('button', { class: 'ibtn', title: 'New Folder', onclick: () => startCreate(true) }, icon('newFolder')),
         h('button', { class: 'ibtn', title: 'Refresh', onclick: () => refresh(true) }, icon('refresh')),
         h('button', { class: 'ibtn', title: 'Collapse All', onclick: () => { expanded.clear(); expanded.add(''); render(); } }, icon('collapse')))),
-    list);
+    list,
+    // files opened on their own from Finder: say where they are, and offer their whole folder
+    loose ? h('div', { class: 'loose-note' },
+      h('div', { class: 'muted sm' }, 'Opened on their own from ', h('b', {}, S.ws.root.replace(S.home, '~'))),
+      h('button', { class: 'btn sm', onclick: () => exec('workspace.openFolderOf') }, icon('folderOpen'), 'Open this folder')) : null].filter(Boolean));
   list.addEventListener('contextmenu', (e) => { if (e.target === list) { e.preventDefault(); menu(null, e); } });
   list.addEventListener('dragover', (e) => { e.preventDefault(); if (e.target === list && fromFinder(e)) e.dataTransfer.dropEffect = 'copy'; });
   list.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); if (e.target === list) drop(e, ''); });
-  on('active', (t) => { if (t?.path && t.kind !== 'diff') { selected = t.path; revealPath(t.path, false); } });
+  on('active', (t) => { if (t?.path && t.kind !== 'diff' && !t.untitled) { selected = t.path; revealPath(t.path, false); } });
   on('git', render);
   refresh(true);
 }

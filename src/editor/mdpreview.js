@@ -4,6 +4,8 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { monaco } from './monaco.js';
 import { h, icon, clear } from '../ui/h.js';
+import { set, saveSettings, on } from '../state.js';
+import { previewDark, nextPreviewTheme } from '../lib/mdtheme.js';
 
 marked.setOptions({ gfm: true, breaks: false });
 // keep the browser from fetching relative image paths against ks://app/ — decorate() loads them from the workspace
@@ -15,6 +17,9 @@ DOMPurify.addHook('afterSanitizeAttributes', (n) => {
 const ALIAS = { js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', tsx: 'typescript', sh: 'shell', bash: 'shell', zsh: 'shell', console: 'shell',
   py: 'python', rb: 'ruby', yml: 'yaml', md: 'markdown', rs: 'rust', kt: 'kotlin', cs: 'csharp', 'c++': 'cpp', jsonc: 'json', json5: 'json', html: 'html', xml: 'xml', vue: 'html', svelte: 'html' };
 const known = () => new Set(monaco.languages.getLanguages().map((l) => l.id));
+
+const appDark = () => document.documentElement.dataset.theme !== 'light';
+const isDark = () => previewDark(set('mdTheme'), appDark());
 
 export const isMarkdown = (p) => /\.(md|markdown|mdx|mdown|mkd)$/i.test(p || '');
 
@@ -45,13 +50,27 @@ function resolveRel(base, href) {
 export function createPreview(host, { onOpen, onModeChange, onScrollTo }) {
   const title = h('span', { class: 'mdp-title ell' });
   const modeBtn = h('button', { class: 'ibtn', onclick: () => onModeChange(mode === 'only' ? 'side' : 'only') });
-  const bar = h('div', { class: 'mdp-bar' }, icon('eye'), title, h('span', { class: 'grow' }), modeBtn,
+  const themeBtn = h('button', { class: 'ibtn mdp-theme', onclick: () => cycleTheme() });
+  const bar = h('div', { class: 'mdp-bar' }, icon('eye'), title, h('span', { class: 'grow' }), themeBtn, modeBtn,
     h('button', { class: 'ibtn', title: 'Close Preview (⇧⌘V)', onclick: () => onModeChange(null) }, icon('close')));
   const body = h('div', { class: 'mdp-body md-doc' });
   const scroller = h('div', { class: 'mdp-scroll' }, body);
   host.append(bar, scroller);
 
-  let path = null, mode = null, imgCache = new Map(), lock = 0;
+  let path = null, mode = null, imgCache = new Map(), lock = 0, lastText = '';
+
+  function applyTheme() {
+    const dark = isDark();
+    host.dataset.mdtheme = dark ? 'dark' : 'light';
+    clear(themeBtn);
+    themeBtn.append(icon(dark ? 'moon' : 'sun'));
+    themeBtn.title = `Preview: ${dark ? 'dark' : 'light'}${set('mdTheme') === 'auto' || !set('mdTheme') ? ' (same as the editor)' : ''} — click for ${dark ? 'light' : 'dark'}`;
+  }
+  async function cycleTheme() {
+    await saveSettings({ mdTheme: nextPreviewTheme(set('mdTheme'), appDark()) });
+  }
+  on('settings', () => { const was = host.dataset.mdtheme; applyTheme(); if (path && was !== host.dataset.mdtheme) update(path, lastText); });
+  applyTheme();
 
   body.addEventListener('click', (e) => {
     const a = e.target.closest('a');
@@ -95,7 +114,7 @@ export function createPreview(host, { onOpen, onModeChange, onScrollTo }) {
       const m = /language-([\w+#-]+)/.exec(code.className);
       let lang = m ? m[1].toLowerCase() : '';
       lang = ALIAS[lang] || lang;
-      if (!langs.has(lang)) continue;
+      if (!langs.has(lang) || isDark() !== appDark()) continue; // code colours follow the editor theme: plain text when the looks differ
       const text = code.textContent;
       monaco.editor.colorize(text, lang, { tabSize: 2 }).then((html) => { if (code.isConnected && code.textContent === text) code.innerHTML = html; }).catch(() => {});
     }
@@ -103,6 +122,7 @@ export function createPreview(host, { onOpen, onModeChange, onScrollTo }) {
 
   function update(p, text) {
     if (p !== path) { path = p; imgCache = new Map(); scroller.scrollTop = 0; }
+    lastText = text;
     title.textContent = p.split('/').pop();
     const y = scroller.scrollTop;
     body.innerHTML = toHtml(text);
@@ -148,5 +168,5 @@ export function createPreview(host, { onOpen, onModeChange, onScrollTo }) {
     clearTimeout(scroller._t); scroller._t = setTimeout(() => { lock = 0; }, 120);
   });
 
-  return { update, setMode, scrollToLine, scrollToAnchor, get path() { return path; } };
+  return { update, setMode, scrollToLine, scrollToAnchor, cycleTheme, get path() { return path; } };
 }

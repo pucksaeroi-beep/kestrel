@@ -31,3 +31,30 @@ test('search and file listing', async () => {
   assert.equal((await w.search('Al.ha', { regex: true, caseSensitive: true })).results[0].matches[0].col, 7);
   await assert.rejects(w.search('(', { regex: true }), /Invalid regular expression/);
 });
+
+test('loose workspace: only the opened files are listed, searched and can be added to', async () => {
+  const os = require('os'); const fs = require('fs'); const path = require('path');
+  const { createWorkspace } = require('../electron/workspace.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-loose-'));
+  fs.writeFileSync(path.join(dir, 'notes.md'), 'hello world');
+  fs.writeFileSync(path.join(dir, 'other.md'), 'hello there');
+  fs.mkdirSync(path.join(dir, 'sub')); fs.writeFileSync(path.join(dir, 'sub', 'x.md'), 'hello');
+  const w = createWorkspace(fs.realpathSync(dir), { only: ['notes.md'] });
+  assert.deepStrictEqual((await w.list('')).map((e) => e.name), ['notes.md']);
+  assert.deepStrictEqual(await w.files(), ['notes.md']);
+  assert.deepStrictEqual((await w.search('hello')).results.map((r) => r.file), ['notes.md']);
+  assert.strictEqual(await w.gitStatus(), null);
+  assert.ok(w.owns(path.join(w.root, 'notes.md')));
+  assert.ok(!w.owns(path.join(w.root, 'other.md')));
+  w.addLoose('other.md');
+  assert.deepStrictEqual((await w.list('')).map((e) => e.name), ['notes.md', 'other.md']);
+  await w.create('new.md'); // New File in a loose window shows it too
+  await w.rename('other.md', 'renamed.md');
+  assert.deepStrictEqual(w.loose.sort(), ['new.md', 'notes.md', 'renamed.md']);
+  // a normal workspace owns everything inside it
+  const all = createWorkspace(fs.realpathSync(dir));
+  assert.ok(all.owns(path.join(all.root, 'sub', 'x.md')));
+  assert.ok(!all.owns(path.join(os.tmpdir(), 'elsewhere.md')));
+  assert.strictEqual(all.loose, null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

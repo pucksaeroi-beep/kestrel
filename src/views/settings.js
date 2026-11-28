@@ -43,6 +43,9 @@ function general(b) {
   b.append(...title('General'),
     row('Appearance', null, seg('theme', [['dark', 'Dark', 'moon'], ['light', 'Light', 'sun'], ['system', 'System', 'laptop']])),
     row('Auto save', 'Save files automatically', select('autoSave', [['off', 'Off'], ['afterDelay', 'After a short delay'], ['onFocusChange', 'When the editor loses focus']])),
+    row('Watch for file changes', 'Show files added, changed or deleted outside Kestrel (Finder, git, scripts) right away. Uses macOS file events, which cost next to nothing. Off: the Explorer refreshes when you come back to the window.', toggle('watchFiles')),
+    row('New file language', 'What ⌘N starts as (change it later from the bar above the editor)', select('untitledLanguage', [['markdown', 'Markdown'], ['plaintext', 'Plain text']])),
+    row('Markdown preview', 'Light or dark, or the same as the editor (also the sun/moon button on the preview)', seg('mdTheme', [['auto', 'Same as editor', 'laptop'], ['light', 'Light', 'sun'], ['dark', 'Dark', 'moon']])),
     row('Terminal font size', null, number('terminalFontSize', 9, 24, 0.5)));
 }
 function editor(b) {

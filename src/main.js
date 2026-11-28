@@ -35,7 +35,7 @@ function buildShell() {
   ui.right = h('div', { class: 'right' });
   ui.titlebar = h('div', { class: 'titlebar' },
     h('div', { class: 'tb-left' }, h('button', { class: 'ibtn', title: 'Toggle Sidebar (⌘B)', onclick: () => exec('layout.sidebar') }, icon('layoutLeft'))),
-    h('button', { class: 'tb-search', onclick: () => quickOpen() }, icon('search'), h('span', { class: 'tb-ws' }, S.ws.name), h('span', { class: 'muted' }, '— search files, run > commands'), h('span', { class: 'kbd' }, '⌘P')),
+    h('button', { class: 'tb-search', onclick: () => quickOpen() }, icon('search'), h('span', { class: 'tb-ws' }, S.ws.loose ? S.ws.name + ' · files' : S.ws.name), h('span', { class: 'muted' }, '— search files, run > commands'), h('span', { class: 'kbd' }, '⌘P')),
     h('div', { class: 'tb-right' },
       h('button', { class: 'ibtn', title: 'Toggle Panel (⌘J)', onclick: () => exec('terminal.toggle') }, icon('layoutBottom')),
       h('button', { class: 'ibtn', title: 'Toggle AI Pane (⌥⌘B)', onclick: () => exec('layout.chat') }, icon('layoutRight'))));
@@ -176,6 +176,14 @@ async function leaveWorkspace() {
   return true;
 }
 
+/** a file Finder sent to this window (Open With, double-click): open it, and show it in a loose-files window */
+async function openFromFinder(rel) {
+  if (!S.ws) return;
+  if (S.ws.loose && !S.ws.loose.includes(rel)) { S.ws.loose.push(rel); S.files = null; }
+  await Explorer.refresh(true);
+  E.open(rel, { pin: true });
+}
+
 async function enter(info) {
   S.ws = info;
   S.files = null;
@@ -187,7 +195,8 @@ async function enter(info) {
   ensureFiles();
   if (S.layout.panel) Term.panelShown();
   await E.restore(info.session);
-  if (!E.tabs.length) { const readme = (await ensureFiles()).find((f) => /^readme\.md$/i.test(f)); if (readme) E.open(readme, { pin: true, focus: false }); }
+  for (const f of info.open || []) await E.open(f, { pin: true });
+  if (!E.tabs.length && !info.loose) { const readme = (await ensureFiles()).find((f) => /^readme\.md$/i.test(f)); if (readme) E.open(readme, { pin: true, focus: false }); }
 }
 
 // ---------------- commands ----------------
@@ -203,6 +212,12 @@ command('window.new', 'File: New Window', () => window.ks.app.newWindow());
 command('workspace.close', 'File: Close Folder', async () => { if (await leaveWorkspace()) { await window.ks.ws.close(); welcome(); } });
 command('workspace.reveal', 'File: Reveal Active File in Finder', () => { const f = E.activeFile(); window.ks.shell.reveal(f || '.'); });
 command('git.refresh', 'Git: Refresh', () => refreshGit());
+command('window.reload', 'Developer: Reload Window', async () => {
+  const dirty = E.dirtyPaths();
+  if (dirty.length && (await E.confirmSave(dirty)) === 'cancel') return;
+  window.ks.app.reload();
+}, { kbd: '⇧⌘R' });
+command('workspace.openFolderOf', 'File: Open the Folder of These Files', () => window.ks.ws.openFolderOf(), { when: () => !!S.ws?.loose });
 command('theme.toggle', 'Preferences: Toggle Light/Dark Theme', () => saveSettings({ theme: set('theme') === 'light' ? 'dark' : 'light' }));
 command('zoom.in', 'View: Zoom In', () => saveSettings({ fontSize: Math.min(28, set('fontSize') + 1), terminalFontSize: Math.min(24, set('terminalFontSize') + 1) }));
 command('zoom.out', 'View: Zoom Out', () => saveSettings({ fontSize: Math.max(9, set('fontSize') - 1), terminalFontSize: Math.max(9, set('terminalFontSize') - 1) }));
@@ -211,17 +226,19 @@ command('help.keys', 'Help: Keyboard Shortcuts', () => E.closeAll && toast('⌘P
 
 // menu id → command
 const MENU = {
-  'new-file': 'explorer.newFile', open: 'workspace.open', save: 'file.save', 'save-all': 'file.saveAll', 'close-tab': 'file.close', 'close-folder': 'workspace.close', reveal: 'workspace.reveal',
+  'new-file': 'file.newUntitled', 'new-file-named': 'explorer.newFile', 'reload-window': 'window.reload', open: 'workspace.open', save: 'file.save', 'save-all': 'file.saveAll', 'close-tab': 'file.close', 'close-folder': 'workspace.close', reveal: 'workspace.reveal',
   find: 'editor.find', replace: 'editor.replace', search: 'search.focus', palette: 'palette.commands', 'quick-open': 'palette.files', explorer: 'view.explorer', scm: 'view.scm',
   'toggle-sidebar': 'layout.sidebar', 'toggle-terminal': 'terminal.toggle', 'toggle-panel': 'terminal.toggle', 'toggle-chat': 'layout.chat',
   'zoom-in': 'zoom.in', 'zoom-out': 'zoom.out', 'zoom-reset': 'zoom.reset', 'goto-line': 'editor.gotoLine', 'goto-symbol': 'editor.gotoSymbol', 'goto-def': 'editor.gotoDef',
   'next-tab': 'tab.next', 'prev-tab': 'tab.prev', chat: 'chat.focus', 'chat-add': 'chat.addSelection', 'inline-edit': 'ai.inlineEdit', 'chat-new': 'chat.new',
   'toggle-autocomplete': 'ai.toggleAutocomplete', claude: 'claude.start', 'claude-mention': 'claude.mention', settings: 'settings.open', 'settings-models': 'settings.models', 'md-preview': 'markdown.preview',
 };
-const NEEDS_WS = new Set(['explorer.newFile', 'file.save', 'file.saveAll', 'file.close', 'search.focus', 'palette.files', 'view.explorer', 'view.scm', 'layout.sidebar', 'terminal.toggle', 'layout.chat', 'chat.focus', 'chat.addSelection', 'ai.inlineEdit', 'chat.new', 'claude.start', 'claude.mention', 'workspace.close', 'workspace.reveal', 'editor.gotoLine', 'editor.gotoSymbol', 'tab.next', 'tab.prev']);
+const NEEDS_WS = new Set(['file.newUntitled', 'explorer.newFile', 'file.save', 'file.saveAll', 'file.close', 'search.focus', 'palette.files', 'view.explorer', 'view.scm', 'layout.sidebar', 'terminal.toggle', 'layout.chat', 'chat.focus', 'chat.addSelection', 'ai.inlineEdit', 'chat.new', 'claude.start', 'claude.mention', 'workspace.close', 'workspace.reveal', 'editor.gotoLine', 'editor.gotoSymbol', 'tab.next', 'tab.prev']);
 
 window.ks.app.onMenu((cmd, arg) => {
   if (cmd === 'open-path') return openPath(arg);
+  if (cmd === 'entered') return S.ws ? null : enter(arg);           // a file from Finder opened in this (welcome) window
+  if (cmd === 'open-file') return openFromFinder(arg);
   if (cmd === 'undo' || cmd === 'redo') return undoRedo(cmd);
   const id = MENU[cmd];
   if (!id) return;
@@ -266,7 +283,8 @@ async function boot() {
     if (list.some((f) => !f.startsWith('.git/') || /^\.git\/(HEAD|index)$/.test(f))) refreshGit();
     if (list.some((f) => f && !f.startsWith('.git/'))) S.files = null;
   });
-  window.ks.app.onFocus(() => { if (S.ws) { refreshGit(); E.onFsChanged([]); } });
+  // back from Finder etc.: catch up on anything the watcher missed (or everything, when watching is off)
+  window.ks.app.onFocus(() => { if (S.ws) { refreshGit(); E.onFsChanged([]); Explorer.refresh(); S.files = null; } });
   window.ks.app.onBeforeClose(async () => {
     const dirty = E.dirtyPaths();
     if (dirty.length && (await E.confirmSave(dirty)) === 'cancel') return;

@@ -4,6 +4,7 @@ import { h, icon, clear } from '../ui/h.js';
 import { rank } from '../lib/fuzzy.js';
 import { badgeOf } from '../lib/lang.js';
 import * as E from '../editor/editors.js';
+import { monaco } from '../editor/monaco.js';
 
 const recentFiles = [];
 const recentCmds = [];
@@ -116,6 +117,15 @@ export function quickOpen(initial = '') {
 }
 export const commandPalette = () => picker({ placeholder: 'Type a command', initial: '', source: (q) => commandItems(q.replace(/^>\s*/, '').trim()) });
 export const pickFile = (placeholder = 'Choose a file') => picker({ placeholder, source: async (q) => (await fileItems(q.trim())).map((x) => (x.section ? x : { ...x, run: null })) });
+
+/** Language picker for Change Language Mode (untitled files, or a file with an unusual extension). */
+export function pickLanguage(current) {
+  const langs = monaco.languages.getLanguages().filter((l) => l.aliases?.length).map((l) => ({ id: l.id, name: l.aliases[0], ext: (l.extensions || []).slice(0, 3).join(' ') }));
+  const top = ['markdown', 'plaintext', 'javascript', 'typescript', 'python', 'json', 'shell', 'html', 'css', 'yaml', 'sql'];
+  langs.sort((a, b) => ((top.indexOf(a.id) + 1 || 99) - (top.indexOf(b.id) + 1 || 99)) || a.name.localeCompare(b.name));
+  const item = (l, hits) => ({ label: l.name, hits, detail: l.id === current ? 'current' : l.ext, value: l.id });
+  return picker({ placeholder: 'Select a language', source: (q) => (q.trim() ? rank(q.trim(), langs, (l) => l.name, 60).map((r) => item(r.item, r.hits)) : langs.map((l) => item(l))) });
+}
 
 command('palette.files', 'Go to File…', () => quickOpen(), { kbd: '⌘P', hidden: true });
 command('palette.commands', 'Show All Commands', () => commandPalette(), { kbd: '⇧⌘P', hidden: true });

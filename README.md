@@ -77,8 +77,11 @@ Ghost-text completions come from any model you choose. A fast, cheap one is best
 - **Source control** shows changed files, and any of them can open as a diff against `HEAD`.
 - **Integrated terminal** (xterm.js + a real PTY running your login shell). You can drag files into it to paste their paths.
 - **⌘P** opens files, **⇧⌘P** runs commands, `:` goes to a line and `@` jumps to a symbol, all from one fuzzy palette.
-- **Markdown preview** (⇧⌘V): GitHub-style rendering beside the editor, live as you type, with scroll sync, local images and coloured code blocks.
-- Image preview, external-change reload, auto save, format on save, and dark, light or system themes.
+- **Markdown preview** (⇧⌘V): GitHub-style rendering beside the editor, live as you type, with scroll sync, local images and coloured code blocks. The ☀︎/☾ button in its bar shows it **light or dark**, whatever the editor theme is.
+- **⌘N starts typing straight away** in an `Untitled` tab (Markdown by default; change it from the bar above the editor). ⌘S then asks for a name and a folder, suggesting the first heading as the name.
+- **Open single files from Finder**: *Open With → Kestrel* or a double-click. A file inside a folder that is already open goes to that window; any other file opens on its own (just that file in the Explorer, with **Open this folder** when you want the rest). **File → Open File…** does the same.
+- **Files changed outside Kestrel** (Finder, git, scripts) show up by themselves through macOS file events. *Settings → Watch for file changes* turns this off; the Explorer then catches up whenever you come back to the window.
+- **Reload Window** (⇧⌘R, or *Developer: Reload Window* in ⇧⌘P), image preview, auto save, format on save, and dark, light or system themes.
 
 <table>
 <tr>
@@ -174,7 +177,8 @@ Then set the Anthropic base URL to `http://127.0.0.1:8787` in **Settings → Mod
 | **⌘S** / **⌥⌘S** | Save / Save all | | **⌘W** | Close tab |
 | **⌃G** | Go to line | | **⇧⌘O** | Go to symbol |
 | **F12** | Go to definition | | **⌘= / ⌘-** | Zoom |
-| **⇧⌘V** | Markdown preview | | | |
+| **⇧⌘V** | Markdown preview | | **⌘N** | New untitled file |
+| **⇧⌘R** | Reload window | | **⌃⇧P** | Command palette (also) |
 
 ## 🔧 How it works
 
@@ -203,7 +207,7 @@ src/        main.js (layout, menus, boot) · state.js
   editor/   monaco.js (workers, themes) · editors.js (tabs, docs, diff)
   views/    explorer · search (+ source control) · terminal · palette · settings
   ai/       ai.js · chat.js · inline.js (⌘K + autocomplete) · claude.js (pane + IDE bridge)
-  lib/      markdown.js · fuzzy.js · lang.js       ← pure, unit-tested
+  lib/      markdown.js · fuzzy.js · lang.js · names.js · mdtheme.js  ← pure, unit-tested
 scripts/    demo-workspace.mjs · mock-ai.mjs · install-app.mjs
 ```
 
@@ -228,6 +232,11 @@ Kestrel is an independent project. It is not affiliated with Anthropic, Cursor o
 - **API key 10 ค่าย:** Anthropic, OpenAI, Gemini, OpenRouter, Groq, DeepSeek, Mistral, xAI, Ollama (รันในเครื่อง) และ endpoint ใดก็ได้ที่ใช้รูปแบบเดียวกับ OpenAI key ถูกเข้ารหัสด้วย Keychain ของ macOS และไม่ส่งไปที่อื่นนอกจากค่ายที่คุณเลือก
 - **ไม่มี API key ของ Anthropic ก็ใช้ได้:** ใช้การล็อกอิน Claude Code (แพ็กเกจ Pro/Max) ผ่าน `claude` CLI แบบเดียวกับที่ Claude Code ทำ โดยนับรวมกับโควตาของแพ็กเกจ
 - **ฟีเจอร์ editor ครบ:** Monaco (แกนเดียวกับ VS Code), แท็บ, ตัวจัดการไฟล์, ค้นหาทั้งโปรเจกต์, เทียบ git diff, เทอร์มินัล, ⌘P/⇧⌘P และธีมมืด/สว่าง
+- **เปิดไฟล์เดี่ยวจาก Finder ได้:** ใช้ Open With → Kestrel หรือดับเบิลคลิกไฟล์ ถ้าไฟล์อยู่ในโฟลเดอร์ที่เปิดไว้แล้วจะเปิดในหน้าต่างนั้น ถ้าไม่ใช่จะเปิดไฟล์นั้นเดี่ยวๆ และมีปุ่ม **Open this folder** ถ้าอยากเปิดทั้งโฟลเดอร์
+- **⌘N พิมพ์ได้ทันที:** ได้แท็บ Untitled ใหม่ (เริ่มเป็น Markdown) ตั้งชื่อตอนกด ⌘S โดยเสนอชื่อจากหัวข้อแรกให้
+- **Markdown preview สลับมืด/สว่างได้:** กดปุ่ม ☀︎/☾ บนแถบ preview หรือตั้งใน Settings
+- **ไฟล์ที่เพิ่มหรือแก้จากนอก Kestrel ขึ้นเอง:** เช่นลากจาก Finder หรือ git pull ปิดได้ที่ Settings → Watch for file changes ถ้าปิดไว้ รายการไฟล์จะรีเฟรชเมื่อกลับมาที่หน้าต่าง Kestrel
+- **Reload Window:** กด ⇧⌘R หรือพิมพ์ "reload" ใน ⇧⌘P
 
 > ข้อจำกัด: Kestrel ไม่ได้ fork มาจาก VS Code จึงติดตั้ง extension จาก marketplace ไม่ได้ แต่รองรับ Claude Code แบบ native ในตัวแทน
 

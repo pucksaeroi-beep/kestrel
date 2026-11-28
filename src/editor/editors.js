@@ -4,6 +4,7 @@ import { S, set, on, emit, command, exec, basename, dirname } from '../state.js'
 import { h, icon, clear, toast, confirm, debounce, popupMenu } from '../ui/h.js';
 import { languageOf, badgeOf, isImage } from '../lib/lang.js';
 import { createPreview, isMarkdown } from './mdpreview.js';
+import { suggestName } from '../lib/names.js';
 
 export const docs = new Map();   // path → { path, model, saved (alt version id), mtime, view }
 export let tabs = [];            // [{ id, kind:'file'|'diff'|'media', path, title, preview, ... }]
@@ -12,7 +13,12 @@ let editor, diffEditor, root, tabbar, crumbs, codeHost, diffHost, diffBar, media
 
 const uri = (p) => monaco.Uri.file(S.ws.root + '/' + p);
 export const activeTab = () => tabs.find((t) => t.id === active) || null;
-export const activeFile = () => { const t = activeTab(); return t?.kind === 'file' ? t.path : null; };
+/** the active file on disk (null for untitled tabs, so AI/git/Explorer features skip them) */
+export const activeFile = () => { const t = activeTab(); return t?.kind === 'file' && !t.untitled ? t.path : null; };
+/** the active text document, saved or untitled */
+const activeDoc = () => { const t = activeTab(); return t?.kind === 'file' ? t.path : null; };
+/** markdown by file name, or (untitled) by the language chosen for it */
+const isMd = (t) => t?.kind === 'file' && (t.untitled ? docs.get(t.path)?.model.getLanguageId() === 'markdown' : isMarkdown(t.path));
 export const getEditor = () => editor;
 export const getDiffEditor = () => diffEditor;
 export const isDirty = (p) => { const d = docs.get(p); return !!d && d.model.getAlternativeVersionId() !== d.saved; };
@@ -154,9 +160,10 @@ export function activate(id, opts = {}) {
   saveSessionLater();
 }
 
-export async function save(path = activeFile(), { quiet } = {}) {
+export async function save(path = activeDoc(), { quiet } = {}) {
   const d = path && docs.get(path);
   if (!d?.model) return false;
+  if (d.untitled) return saveUntitled(d);
   if (set('formatOnSave') && editor.getModel() === d.model) {
     try { await editor.getAction('editor.action.formatDocument')?.run(); } catch { /* no formatter */ }
   }
@@ -168,7 +175,56 @@ export async function save(path = activeFile(), { quiet } = {}) {
     return true;
   } catch (e) { if (!quiet) toast(`Save failed: ${e.message}`, 'error'); return false; }
 }
-const autoSave = debounce(() => { for (const p of docs.keys()) if (isDirty(p)) save(p, { quiet: true }); }, 1000);
+const autoSave = debounce(() => { for (const [p, d] of docs) if (isDirty(p) && !d.untitled) save(p, { quiet: true }); }, 1000);
+
+// ---------------- untitled files ----------------
+// ⌘N opens an empty tab right away; the name is asked for on the first save (like VS Code).
+let untitledSeq = 0;
+const EXT = { markdown: 'md', plaintext: 'txt', javascript: 'js', typescript: 'ts', python: 'py', shell: 'sh', json: 'json', html: 'html', css: 'css', yaml: 'yaml', sql: 'sql' };
+export function newUntitled(text = '', lang = set('untitledLanguage')) {
+  if (!S.ws) return;
+  let n = untitledSeq; let path;
+  do path = `Untitled-${++n}`; while (docs.has(path));
+  untitledSeq = n;
+  const model = monaco.editor.createModel(text, lang || 'plaintext', monaco.Uri.from({ scheme: 'untitled', path }));
+  model.updateOptions({ tabSize: set('tabSize') });
+  docs.set(path, { path, model, saved: text ? -1 : model.getAlternativeVersionId(), untitled: true, view: null });
+  model.onDidChangeLanguage(() => { if (activeTab()?.path === path) render(); });
+  const t = { id: 'f:' + path, kind: 'file', path, title: path, untitled: true, preview: false };
+  const at = tabs.findIndex((x) => x.id === active);
+  tabs.splice(at >= 0 ? at + 1 : tabs.length, 0, t);
+  activate(t.id);
+  return t;
+}
+const extOf = (lang) => EXT[lang] || monaco.languages.getLanguages().find((l) => l.id === lang)?.extensions?.[0]?.slice(1) || 'txt';
+async function saveUntitled(d) {
+  const text = d.model.getValue();
+  let r;
+  try { r = await window.ks.fs.saveAs(suggestName(text, extOf(d.model.getLanguageId()), d.path), text); } catch (e) { toast(`Save failed: ${e.message}`, 'error'); return false; }
+  if (!r) return false;
+  const t = tabs.find((x) => x.path === d.path && x.untitled);
+  if (r.abs) { // saved outside the project: it opens on its own (or in the window of its folder)
+    d.saved = d.model.getAlternativeVersionId();
+    if (t) await close(t.id, { force: true });
+    return true;
+  }
+  const mtime = await window.ks.fs.write(r.rel, text);
+  const model = monaco.editor.getModel(uri(r.rel)) || monaco.editor.createModel(text, languageOf(r.rel), uri(r.rel));
+  model.setValue(text);
+  const wasActive = editor.getModel() === d.model;
+  const view = wasActive ? editor.saveViewState() : d.view;
+  docs.delete(d.path); d.model.dispose();
+  const nd = { path: r.rel, model, saved: model.getAlternativeVersionId(), mtime, view };
+  docs.set(r.rel, nd);
+  // a tab already showing that file is replaced by this one
+  const dup = tabs.findIndex((x) => x !== t && x.kind !== 'diff' && x.path === r.rel);
+  if (dup >= 0) tabs.splice(dup, 1);
+  if (t) { const wasActiveTab = active === t.id; Object.assign(t, { id: 'f:' + r.rel, path: r.rel, title: basename(r.rel), untitled: false }); if (wasActiveTab) active = t.id; }
+  if (wasActive) { editor.setModel(model); if (view) editor.restoreViewState(view); }
+  render(); emit('saved', r.rel); emit('active', activeTab()); emit('created', r.rel);
+  saveSessionLater();
+  return true;
+}
 
 export async function close(id = active, { force } = {}) {
   const t = tabs.find((x) => x.id === id);
@@ -197,7 +253,7 @@ export async function confirmSave(paths) {
     h('p', { class: 'muted' }, 'Your changes will be lost if you don’t save them.'),
     [{ label: 'Don’t Save', value: 'discard' }, { label: 'Cancel', value: 'cancel' }, { label: 'Save', primary: true, value: 'save' }]);
   if (!r || r === 'cancel') return 'cancel';
-  if (r === 'save') for (const p of paths) await save(p);
+  if (r === 'save') for (const p of paths) if (!(await save(p))) return 'cancel'; // e.g. the Save dialog was cancelled
   return r === 'save' ? 'saved' : 'discard';
 }
 export const dirtyPaths = () => [...docs.keys()].filter(isDirty);
@@ -222,6 +278,7 @@ export function openDiff(o) {
 // ---------------- external changes ----------------
 export async function onFsChanged(list) {
   for (const [p, d] of docs) {
+    if (d.untitled) continue;
     if (!list.length || list.some((f) => f === p)) {
       try {
         const r = await window.ks.fs.read(p);
@@ -323,7 +380,7 @@ function renderTabs() {
     strip.append(el);
   }
   tabbar.append(strip, h('div', { class: 'tab-actions' },
-    isMarkdown(activeFile()) ? h('button', { class: 'ibtn' + (activeTab().md ? ' on' : ''), title: activeTab().md ? 'Close Preview (⇧⌘V)' : 'Open Preview to the Side (⇧⌘V)', onclick: () => exec('markdown.preview') }, icon('eye')) : null,
+    isMd(activeTab()) ? h('button', { class: 'ibtn' + (activeTab().md ? ' on' : ''), title: activeTab().md ? 'Close Preview (⇧⌘V)' : 'Open Preview to the Side (⇧⌘V)', onclick: () => exec('markdown.preview') }, icon('eye')) : null,
     activeFile() ? h('button', { class: 'ibtn', title: 'Compare with HEAD', onclick: () => exec('git.diffFile', activeFile()) }, icon('split2')) : null,
     h('button', { class: 'ibtn', title: 'Edit with AI (⌘K)', onclick: () => exec('ai.inlineEdit') }, icon('wand')),
     h('button', { class: 'ibtn', title: 'More', onclick: (e) => popupMenu([
@@ -335,20 +392,23 @@ function renderTabs() {
 
 function tabMenu(t, e) {
   const i = tabs.indexOf(t);
+  const p = t.untitled ? null : t.path; // untitled tabs have no path on disk yet
   popupMenu([
     { label: 'Close', kbd: '⌘W', onClick: () => close(t.id) },
     { label: 'Close Others', onClick: () => tabs.filter((x) => x !== t).forEach((x) => close(x.id)) },
     { label: 'Close to the Right', onClick: () => tabs.slice(i + 1).forEach((x) => close(x.id)) },
     { label: 'Close All', onClick: () => closeAll() },
     '-',
-    t.path ? { label: 'Copy Path', onClick: async () => window.ks.clip.copy(await window.ks.fs.abs(t.path)) } : null,
-    t.path ? { label: 'Copy Relative Path', onClick: () => window.ks.clip.copy(t.path) } : null,
-    t.path ? { label: 'Reveal in Explorer', onClick: () => exec('explorer.reveal', t.path) } : null,
-    t.path ? { label: 'Reveal in Finder', onClick: () => window.ks.shell.reveal(t.path) } : null,
-    t.path && t.kind === 'file' ? '-' : null,
-    t.kind === 'file' && isMarkdown(t.path) ? { label: t.md ? 'Close Preview' : 'Open Preview', icon: 'eye', onClick: () => { activate(t.id); setPreview(t, t.md ? null : 'side'); } } : null,
-    t.path && t.kind === 'file' ? { label: 'Add File to Chat', icon: 'chat', onClick: () => exec('chat.addFile', t.path) } : null,
-    t.path && t.kind === 'file' ? { label: 'Mention in Claude Code', icon: 'claude', onClick: () => exec('claude.mention', t.path) } : null,
+    p ? { label: 'Copy Path', onClick: async () => window.ks.clip.copy(await window.ks.fs.abs(p)) } : null,
+    p ? { label: 'Copy Relative Path', onClick: () => window.ks.clip.copy(p) } : null,
+    p ? { label: 'Reveal in Explorer', onClick: () => exec('explorer.reveal', p) } : null,
+    p ? { label: 'Reveal in Finder', onClick: () => window.ks.shell.reveal(p) } : null,
+    t.untitled ? { label: 'Save As…', kbd: '⌘S', onClick: () => save(t.path) } : null,
+    t.untitled ? { label: 'Change Language…', onClick: () => { activate(t.id); exec('editor.changeLanguage'); } } : null,
+    t.kind === 'file' ? '-' : null,
+    isMd(t) ? { label: t.md ? 'Close Preview' : 'Open Preview', icon: 'eye', onClick: () => { activate(t.id); setPreview(t, t.md ? null : 'side'); } } : null,
+    p && t.kind === 'file' ? { label: 'Add File to Chat', icon: 'chat', onClick: () => exec('chat.addFile', p) } : null,
+    p && t.kind === 'file' ? { label: 'Mention in Claude Code', icon: 'claude', onClick: () => exec('claude.mention', p) } : null,
   ].filter(Boolean), e);
 }
 
@@ -362,6 +422,13 @@ export async function closeAll() {
 function renderCrumbs(t) {
   clear(crumbs);
   if (!t?.path) return;
+  if (t.untitled) {
+    const lang = docs.get(t.path)?.model.getLanguageId() || 'plaintext';
+    const name = monaco.languages.getLanguages().find((l) => l.id === lang)?.aliases?.[0] || lang;
+    crumbs.append(h('span', { class: 'crumb last' }, t.title), h('span', { class: 'crumb-note' }, 'Not saved yet — ⌘S picks a name and folder'),
+      h('button', { class: 'crumb-lang', title: 'Change Language', onclick: () => exec('editor.changeLanguage') }, name, icon('chevronDown')));
+    return;
+  }
   const parts = t.path.split('/');
   parts.forEach((p, i) => {
     if (i) crumbs.append(icon('chevronRight', 'crumb-sep'));
@@ -399,7 +466,7 @@ function renderEmpty() {
 // ---------------- session ----------------
 const saveSessionLater = debounce(() => {
   if (!S.ws) return;
-  window.ks.session.save({ tabs: tabs.filter((t) => t.kind === 'file' || t.kind === 'media').map((t) => t.path), active: activeTab()?.path || null, layout: S.layout });
+  window.ks.session.save({ tabs: tabs.filter((t) => (t.kind === 'file' && !t.untitled) || t.kind === 'media').map((t) => t.path), active: activeFile() || null, layout: S.layout });
 }, 500);
 export { saveSessionLater };
 
@@ -430,8 +497,19 @@ command('editor.format', 'Format Document', () => editor.getAction('editor.actio
 command('editor.find', 'Find', () => { const t = activeTab(); (t?.kind === 'diff' ? diffEditor.getModifiedEditor() : editor).getAction('actions.find')?.run(); });
 command('editor.replace', 'Replace', () => editor.getAction('editor.action.startFindReplaceAction')?.run());
 command('editor.commandPalette', 'Editor Commands…', () => { editor.focus(); editor.getAction('editor.action.quickCommand')?.run(); });
-command('markdown.preview', 'Markdown: Toggle Preview to the Side', () => { const t = activeTab(); if (t?.kind === 'file' && isMarkdown(t.path)) setPreview(t, t.md ? null : 'side'); });
-command('markdown.previewOnly', 'Markdown: Open Preview', () => { const t = activeTab(); if (t?.kind === 'file' && isMarkdown(t.path)) setPreview(t, 'only'); });
+command('markdown.preview', 'Markdown: Toggle Preview to the Side', () => { const t = activeTab(); if (isMd(t)) setPreview(t, t.md ? null : 'side'); });
+command('markdown.previewOnly', 'Markdown: Open Preview', () => { const t = activeTab(); if (isMd(t)) setPreview(t, 'only'); });
+command('markdown.previewTheme', 'Markdown: Toggle Preview Light/Dark', () => md.cycleTheme());
+command('editor.changeLanguage', 'Change Language Mode…', async () => {
+  const t = activeTab(), d = t?.kind === 'file' && docs.get(t.path);
+  if (!d) return;
+  const { pickLanguage } = await import('../views/palette.js');
+  const id = await pickLanguage(d.model.getLanguageId());
+  if (!id) return;
+  monaco.editor.setModelLanguage(d.model, id);
+  render(); emit('status'); editor.focus();
+});
+command('file.newUntitled', 'File: New Untitled File', () => newUntitled(), { kbd: '⌘N' });
 command('editor.fold', 'Fold All', () => editor.getAction('editor.foldAll')?.run());
 command('editor.unfold', 'Unfold All', () => editor.getAction('editor.unfoldAll')?.run());
 

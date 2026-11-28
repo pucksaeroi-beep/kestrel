@@ -1,8 +1,8 @@
 {
   "name": "kestrel",
   "productName": "Kestrel",
-  "version": "1.0.0",
-  "description": "A fast, beautiful AI code editor for macOS \u2014 bring your own keys, Claude Code built in",
+  "version": "1.1.0",
+  "description": "A fast, beautiful AI code editor for macOS — bring your own keys, Claude Code built in",
   "main": "electron/main.cjs",
   "type": "module",
   "private": true,
@@ -47,7 +47,90 @@
       "hardenedRuntime": false,
       "darkModeSupport": true
     },
-    "npmRebuild": false
+    "npmRebuild": false,
+    "fileAssociations": [
+      {
+        "ext": [
+          "md",
+          "markdown",
+          "mdx",
+          "mdown",
+          "mkd"
+        ],
+        "name": "Markdown document",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "txt",
+          "text",
+          "log",
+          "csv",
+          "tsv"
+        ],
+        "name": "Plain text",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "json",
+          "jsonc",
+          "yaml",
+          "yml",
+          "toml",
+          "ini",
+          "conf",
+          "cfg",
+          "env",
+          "xml",
+          "plist"
+        ],
+        "name": "Config file",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "js",
+          "mjs",
+          "cjs",
+          "jsx",
+          "ts",
+          "tsx",
+          "py",
+          "rb",
+          "go",
+          "rs",
+          "java",
+          "kt",
+          "swift",
+          "c",
+          "h",
+          "cpp",
+          "hpp",
+          "cs",
+          "php",
+          "sh",
+          "zsh",
+          "bash",
+          "sql",
+          "css",
+          "scss",
+          "less",
+          "html",
+          "htm",
+          "vue",
+          "svelte",
+          "lua",
+          "r"
+        ],
+        "name": "Source code",
+        "role": "Editor",
+        "rank": "Alternate"
+      }
+    ]
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.331",

@@ -46,49 +46,71 @@ const ctxOf = (e) => ctxs.get(e.sender.id);
 const sendTo = (c, ch, ...a) => { if (c?.win && !c.win.isDestroyed()) c.win.webContents.send(ch, ...a); };
 const focusedCtx = () => { const w = BrowserWindow.getFocusedWindow(); return (w && [...ctxs.values()].find((c) => c.win === w)) || (lastCtx && ctxs.has(lastCtx.id) ? lastCtx : null) || [...ctxs.values()][0] || null; };
 const allRoots = () => [...ctxs.values()].filter((c) => c.ws).map((c) => c.ws.root);
+// folders only: windows of loose files (opened on their own from Finder) are not restored or listed in Recent
+const folderRoots = () => [...ctxs.values()].filter((c) => c.ws && !c.ws.loose).map((c) => c.ws.root);
 // the open folders, restored as windows on the next launch (left alone while quitting closes them one by one)
-function saveOpen() { if (quitting) return; config.windows = allRoots(); saveConfig(); }
+function saveOpen() { if (quitting) return; config.windows = folderRoots(); saveConfig(); }
 
 // ---------------- workspace ----------------
-function openWorkspace(c, dir) {
+/** Open a folder in a window. `only`: names of files in it to open on their own (a "loose files" window). */
+function openWorkspace(c, dir, { only } = {}) {
   const real = fs.realpathSync(path.resolve(dir));
   if (!fs.statSync(real).isDirectory()) throw new Error('Not a folder: ' + dir);
   closeWorkspace(c);
-  c.ws = W.createWorkspace(real);
-  config.workspace = real;
-  config.recent = [real, ...config.recent.filter((r) => r !== real)].slice(0, 15);
+  c.ws = W.createWorkspace(real, { only });
+  if (!only) {
+    config.workspace = real;
+    config.recent = [real, ...config.recent.filter((r) => r !== real)].slice(0, 15);
+  }
   saveOpen();
-  watch(c, real);
+  watch(c);
   ide.updateFolders();
-  c.win?.setRepresentedFilename(real);
-  c.win?.setTitle(path.basename(real) + ' — Kestrel');
-  return wsInfo(c);
+  titleOf(c);
+}
+function titleOf(c) {
+  if (!c.win || c.win.isDestroyed()) return;
+  const loose = c.ws?.loose;
+  const name = loose ? (loose.length === 1 ? loose[0] : `${loose.length} files`) : path.basename(c.ws.root);
+  c.win.setRepresentedFilename(loose?.length === 1 ? path.join(c.ws.root, loose[0]) : c.ws.root);
+  c.win.setTitle(name + ' — Kestrel');
 }
 function closeWorkspace(c) {
   c.watcher?.close(); c.watcher = null; c.ws = null;
   for (const id of [...c.ptys.keys()]) killPty(c, id);
   c.agent.closeAll();
 }
-function wsInfo(c) { return c?.ws ? { root: c.ws.root, name: path.basename(c.ws.root), session: config.sessions[c.ws.root] || null } : null; }
+function wsInfo(c) {
+  if (!c?.ws) return null;
+  const loose = c.ws.loose;
+  return { root: c.ws.root, name: path.basename(c.ws.root), session: loose ? null : config.sessions[c.ws.root] || null, loose, open: c.pendingOpen.splice(0) };
+}
 function need(c) { if (!c?.ws) throw new Error('No folder is open'); return c.ws; }
 // the window that already has this folder open, if any
 function ctxWithRoot(dir, except) {
   let real; try { real = fs.realpathSync(path.resolve(dir)); } catch { return null; }
-  return [...ctxs.values()].find((c) => c !== except && c.ws?.root === real) || null;
+  return [...ctxs.values()].find((c) => c !== except && c.ws?.root === real && !c.ws.loose) || null;
 }
 function focusCtx(c) { if (c.win.isMinimized()) c.win.restore(); c.win.show(); c.win.focus(); }
 
-function watch(c, root) {
+// File watching (Settings → General → "Watch for file changes"). macOS FSEvents report changes for the whole
+// tree through one stream, so it costs next to nothing; the renderer then reloads only the folders that changed.
+// Off: the Explorer and open files are refreshed when the window comes to the front.
+function watch(c) {
+  c.watcher?.close(); c.watcher = null;
+  if (!c.ws || config.settings.watchFiles === false) return;
+  const root = c.ws.root, loose = !!c.ws.loose;
   let t = null; const changed = new Set();
   const flush = () => { const list = [...changed]; changed.clear(); sendTo(c, 'fs:changed', list); };
   try {
-    c.watcher = fs.watch(root, { recursive: true }, (_ev, f) => {
+    c.watcher = fs.watch(root, { recursive: !loose }, (_ev, f) => {
       const s = f ? String(f) : '';
+      if (loose && s && !c.ws?.loose?.includes(s)) return;
       if (/(^|\/)(node_modules|\.next|\.turbo|\.cache|target|\.venv|__pycache__)(\/|$)/.test(s)) return;
       if (s.startsWith('.git/') && !/^\.git\/(HEAD|index)$/.test(s)) return;
       changed.add(s);
       clearTimeout(t); t = setTimeout(flush, 250);
     });
+    c.watcher.on('error', () => { c.watcher?.close(); c.watcher = null; }); // e.g. the folder was deleted
   } catch { /* volumes without FSEvents: refresh on focus instead */ }
 }
 
@@ -162,7 +184,7 @@ const ide = createIdeBridge({
 });
 
 // ---------------- window ----------------
-function createWindow(root, { focus = true } = {}) {
+function createWindow(root, { focus = true, only, open } = {}) {
   const b = config.bounds || {};
   const theme = config.settings.theme || 'dark';
   const dark = theme === 'dark' || (theme === 'system' && nativeTheme.shouldUseDarkColors);
@@ -176,16 +198,17 @@ function createWindow(root, { focus = true } = {}) {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
   });
   const id = win.webContents.id;
-  const c = { id, win, ws: null, watcher: null, ptys: new Map(), closing: false };
+  const c = { id, win, ws: null, watcher: null, ptys: new Map(), closing: false, booted: false, pendingOpen: open || [] };
   c.agent = createAgent({ bin: () => resolveClaude(), env: () => ({ PATH: loginPath }), emit: (ch, ...a) => sendTo(c, ch, ...a) });
   ctxs.set(id, c);
   if (focus || !lastCtx) lastCtx = c;
-  if (root) try { openWorkspace(c, root); } catch { /* the folder is gone: show the welcome screen */ }
+  if (root) try { openWorkspace(c, root, { only }); } catch { /* the folder is gone: show the welcome screen */ }
   win.once('ready-to-show', () => (focus ? win.show() : win.showInactive()));
   const remember = () => { if (!win.isMinimized() && !win.isFullScreen()) { config.bounds = win.getBounds(); saveConfig(); } };
   win.on('resized', remember); win.on('moved', remember);
   win.on('focus', () => { lastCtx = c; win.webContents.send('app:focus'); });
   win.on('page-title-updated', (e) => { if (c.ws) e.preventDefault(); }); // keep "folder — Kestrel" (the Window menu lists windows by it)
+  win.webContents.on('did-start-loading', () => { c.booted = false; });
   win.on('close', (e) => {
     if (c.closing || process.env.KS_SCRIPT) return;
     e.preventDefault();
@@ -240,8 +263,8 @@ function buildMenu() {
       { role: 'about' }, { type: 'separator' }, item('Settings…', 'Cmd+,', 'settings'), item('Models & API Keys…', '', 'settings-models'), { type: 'separator' },
       { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [
-      item('New File', 'Cmd+N', 'new-file'), { label: 'New Window', accelerator: 'Shift+Cmd+N', click: () => createWindow() }, { type: 'separator' },
-      item('Open Folder…', 'Cmd+O', 'open'), { label: 'Open Recent', submenu: recent.length ? recent : [{ label: 'No recent folders', enabled: false }] },
+      item('New File', 'Cmd+N', 'new-file'), item('New File in Explorer…', '', 'new-file-named'), { label: 'New Window', accelerator: 'Shift+Cmd+N', click: () => createWindow() }, { type: 'separator' },
+      item('Open Folder…', 'Cmd+O', 'open'), { label: 'Open File…', click: () => openFileDialog() }, { label: 'Open Recent', submenu: recent.length ? recent : [{ label: 'No recent folders', enabled: false }] },
       { type: 'separator' }, item('Save', 'Cmd+S', 'save'), item('Save All', 'Cmd+Alt+S', 'save-all'),
       { type: 'separator' }, item('Close Tab', 'Cmd+W', 'close-tab'), item('Close Folder', '', 'close-folder'),
       { type: 'separator' }, item('Reveal in Finder', 'Cmd+Alt+R', 'reveal')] },
@@ -250,12 +273,13 @@ function buildMenu() {
       { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' },
       item('Find', 'Cmd+F', 'find'), item('Replace', 'Cmd+Alt+F', 'replace'), item('Find in Files', 'Cmd+Shift+F', 'search')] },
     { label: 'View', submenu: [
-      item('Command Palette…', 'Cmd+Shift+P', 'palette'), item('Go to File…', 'Cmd+P', 'quick-open'), { type: 'separator' },
+      item('Command Palette…', 'Cmd+Shift+P', 'palette'), { ...item('Command Palette…', 'Ctrl+Shift+P', 'palette'), visible: false, acceleratorWorksWhenHidden: true },
+      item('Go to File…', 'Cmd+P', 'quick-open'), { type: 'separator' },
       item('Explorer', 'Cmd+Shift+E', 'explorer'), item('Search', '', 'search'), item('Source Control', 'Ctrl+Shift+G', 'scm'), { type: 'separator' },
       item('Toggle Sidebar', 'Cmd+B', 'toggle-sidebar'), item('Toggle Terminal', 'Ctrl+`', 'toggle-terminal'), item('Toggle Panel', 'Cmd+J', 'toggle-panel'), item('Toggle AI Chat', 'Cmd+Alt+B', 'toggle-chat'),
       { type: 'separator' }, item('Markdown Preview', 'Shift+Cmd+V', 'md-preview'),
       { type: 'separator' }, item('Zoom In', 'Cmd+=', 'zoom-in'), item('Zoom Out', 'Cmd+-', 'zoom-out'), item('Reset Zoom', 'Cmd+0', 'zoom-reset'),
-      { type: 'separator' }, { role: 'togglefullscreen' }, ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' }])] },
+      { type: 'separator' }, item('Reload Window', 'Shift+Cmd+R', 'reload-window'), { role: 'togglefullscreen' }, ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' }])] },
     { label: 'Go', submenu: [
       item('Go to Line…', 'Ctrl+G', 'goto-line'), item('Go to Symbol…', 'Cmd+Shift+O', 'goto-symbol'), item('Go to Definition', 'F12', 'goto-def'),
       { type: 'separator' }, item('Next Tab', 'Cmd+Alt+Right', 'next-tab'), item('Previous Tab', 'Cmd+Alt+Left', 'prev-tab')] },
@@ -268,6 +292,11 @@ function buildMenu() {
   ]));
   if (process.platform === 'darwin') app.dock?.setMenu(Menu.buildFromTemplate([{ label: 'New Window', click: () => createWindow() }]));
 }
+async function openFileDialog() {
+  const c = focusedCtx();
+  const r = await dialog.showOpenDialog(c?.win, { properties: ['openFile', 'multiSelections'], defaultPath: c?.ws?.root, message: 'Open files' });
+  if (!r.canceled) openPaths(r.filePaths);
+}
 // Open Recent: focus the window that already has the folder, else open it in the current window (or a new one)
 function openIn(dir) {
   const other = ctxWithRoot(dir);
@@ -275,6 +304,47 @@ function openIn(dir) {
   const c = focusedCtx();
   if (c) sendTo(c, 'menu', 'open-path', dir); else createWindow(dir);
 }
+
+// ---------------- files opened from Finder ----------------
+// "Open With → Kestrel", a double-click on a file Kestrel is the default app for, a drop on the Dock icon, or
+// `Kestrel file.md` in a terminal. A file goes to the window whose folder holds it; otherwise it opens on its own
+// (a "loose files" window on its folder, showing just the files opened that way). A folder opens as a workspace.
+const pendingFiles = [];
+let launched = false;
+app.on('open-file', (e, p) => { e.preventDefault(); if (launched) openPaths([p]); else pendingFiles.push(p); });
+
+function deliver(c, rel) {
+  if (c.booted) sendTo(c, 'menu', 'open-file', rel); else c.pendingOpen.push(rel);
+  focusCtx(c);
+}
+function openPaths(list) {
+  for (const p of list) {
+    let abs, st;
+    try { abs = fs.realpathSync(path.resolve(p)); st = fs.statSync(abs); } catch { continue; }
+    if (st.isDirectory()) {
+      const o = ctxWithRoot(abs);
+      if (o) { focusCtx(o); continue; }
+      const empty = emptyCtx();
+      if (empty?.booted) { sendTo(empty, 'menu', 'open-path', abs); focusCtx(empty); } else if (empty) { openWorkspace(empty, abs); focusCtx(empty); } else createWindow(abs);
+      continue;
+    }
+    // the deepest folder window that holds the file, else a loose window on the same folder
+    const inFolder = [...ctxs.values()].filter((c) => c.ws && !c.ws.loose && c.ws.owns(abs)).sort((x, y) => y.ws.root.length - x.ws.root.length)[0];
+    if (inFolder) { deliver(inFolder, inFolder.ws.rel(abs)); continue; }
+    const dir = path.dirname(abs), name = path.basename(abs);
+    const loose = [...ctxs.values()].find((c) => c.ws?.loose && c.ws.root === dir);
+    if (loose) { loose.ws.addLoose(name); titleOf(loose); deliver(loose, name); continue; }
+    const empty = emptyCtx();
+    if (empty) {
+      openWorkspace(empty, dir, { only: [name] });
+      empty.pendingOpen.push(name);
+      if (empty.booted) sendTo(empty, 'menu', 'entered', wsInfo(empty));
+      focusCtx(empty);
+    } else createWindow(dir, { only: [name], open: [name] });
+  }
+}
+// a window showing the welcome screen (the focused one first)
+function emptyCtx() { const f = focusedCtx(); return f && !f.ws ? f : [...ctxs.values()].find((c) => !c.ws) || null; }
 
 // ---------------- IPC ----------------
 // every handler gets the calling window's context first
@@ -285,13 +355,20 @@ function handle(ch, fn) {
 }
 
 function registerIpc() {
-  handle('app:state', (c) => ({ workspace: wsInfo(c), recent: config.recent.filter((r) => fs.existsSync(r)), settings: config.settings, home: app.getPath('home'), version: VERSION, ide: { port: ide.port, connected: ide.connected } }));
+  handle('app:state', (c) => ({ workspace: (c && (c.booted = true), wsInfo(c)), recent: config.recent.filter((r) => fs.existsSync(r)), settings: config.settings, home: app.getPath('home'), version: VERSION, ide: { port: ide.port, connected: ide.connected } }));
   handle('settings:set', (_c, s) => {
     config.settings = { ...config.settings, ...s }; saveConfig();
     if (s.theme) nativeTheme.themeSource = s.theme;
+    if ('watchFiles' in s) for (const x of ctxs.values()) watch(x);
     return config.settings;
   });
-  handle('session:save', (c, s) => { if (c?.ws) { config.sessions[c.ws.root] = s; saveConfig(); } });
+  handle('session:save', (c, s) => { if (c?.ws && !c.ws.loose) { config.sessions[c.ws.root] = s; saveConfig(); } });
+  // Reload Window: the page starts again with the same folder; its terminals and Claude Code sessions end
+  handle('app:reload', (c) => {
+    for (const id of [...c.ptys.keys()]) killPty(c, id);
+    c.agent.closeAll();
+    c.win.webContents.reload();
+  });
 
   // picking only returns the folder: the renderer then opens it (after asking about unsaved files)
   handle('ws:pick', async (c) => {
@@ -300,7 +377,7 @@ function registerIpc() {
   });
   // true when another window already has this folder open (it is brought to the front instead)
   handle('ws:focusOpen', (c, dir) => { const o = ctxWithRoot(dir, c); if (o) focusCtx(o); return !!o; });
-  handle('ws:open', (c, dir) => { const info = openWorkspace(c, dir); buildMenu(); return info; });
+  handle('ws:open', (c, dir) => { openWorkspace(c, dir); buildMenu(); return wsInfo(c); });
   handle('ws:close', (c) => { closeWorkspace(c); saveOpen(); ide.updateFolders(); c.win.setRepresentedFilename(''); c.win.setTitle('Kestrel'); });
   handle('ws:forget', (_c, dir) => { config.recent = config.recent.filter((r) => r !== dir); saveConfig(); buildMenu(); });
 
@@ -309,6 +386,21 @@ function registerIpc() {
   handle('fs:write', (c, f, text) => need(c).write(f, text));
   handle('fs:create', (c, p, dir) => need(c).create(p, dir));
   handle('fs:rename', (c, a, b) => need(c).rename(a, b));
+  // Save As for an untitled file. Inside the project: the renderer writes it and keeps the tab. Elsewhere: written
+  // here (the user picked the place) and opened like a file from Finder.
+  handle('fs:saveAs', async (c, name, text) => {
+    const w = need(c);
+    const r = await dialog.showSaveDialog(c.win, { defaultPath: path.join(w.root, name), properties: ['createDirectory', 'showOverwriteConfirmation'] });
+    if (r.canceled || !r.filePath) return null;
+    const dir = fs.realpathSync(path.dirname(r.filePath));
+    const abs = path.join(dir, path.basename(r.filePath));
+    const rel = path.relative(w.root, abs).split(path.sep).join('/');
+    const inside = rel && !rel.startsWith('..') && !path.isAbsolute(rel) && (!w.loose || !rel.includes('/'));
+    if (inside) { w.addLoose(rel); titleOf(c); return { rel }; }
+    await fs.promises.writeFile(abs, text);
+    setTimeout(() => openPaths([abs]), 50);
+    return { abs };
+  });
   handle('fs:trash', async (c, p) => { const abs = need(c).inside(p); if (abs === c.ws.root) throw new Error('Refusing to delete the workspace'); await shell.trashItem(abs); });
   handle('fs:files', (c) => need(c).files());
   handle('fs:search', (c, q, o) => need(c).search(q, o));
@@ -372,6 +464,7 @@ function registerIpc() {
   ipcMain.on('ide:notify', (_e, method, params) => { if (['selection_changed', 'at_mentioned'].includes(method)) ide.notify(method, params); });
 
   handle('shell:reveal', (c, p) => shell.showItemInFolder(need(c).inside(p)));
+  handle('ws:openFolderOf', (c) => { const dir = need(c).root; const o = ctxWithRoot(dir); if (o) return focusCtx(o); createWindow(dir); });
   handle('shell:external', (_c, url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); });
   handle('clip:copy', (_c, text) => clipboard.writeText(String(text)));
   handle('menu:rebuild', () => buildMenu());
@@ -397,18 +490,24 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = config.settings.theme || 'dark';
   registerIpc();
   try { await ide.start(); } catch (e) { console.error('Claude Code bridge failed to start:', e.message); }
-  const arg = process.argv.slice(app.isPackaged ? 1 : 2).find((a) => !a.startsWith('-') && fs.existsSync(a) && fs.statSync(a).isDirectory());
+  const args = process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('-') && a !== '.' && fs.existsSync(a));
+  const arg = args.find((a) => fs.statSync(a).isDirectory());
+  for (const a of args) if (!fs.statSync(a).isDirectory()) pendingFiles.push(a);
+  if (process.env.KS_OPEN_FILES) pendingFiles.push(...process.env.KS_OPEN_FILES.split(':').filter(Boolean)); // test hook
   // reopen the folders that were open at quit, each in its own window
   const restore = (Array.isArray(config.windows) ? config.windows : [config.workspace]).filter((r) => r && fs.existsSync(r));
   const roots = process.env.KS_OPEN || arg ? [process.env.KS_OPEN || arg] : restore;
-  if (roots.length) roots.forEach((r, i) => createWindow(r, { focus: i === roots.length - 1 })); else createWindow();
+  if (roots.length) roots.forEach((r, i) => createWindow(r, { focus: i === roots.length - 1 })); else if (!pendingFiles.length) createWindow();
+  launched = true;
+  openPaths(pendingFiles.splice(0));
+  if (!ctxs.size) createWindow();
   buildMenu();
   const first = [...ctxs.values()][0];
   if (process.env.KS_SCRIPT) first.win.webContents.once('did-finish-load', () => runScript(process.env.KS_SCRIPT));
   app.on('activate', () => { if (!ctxs.size) createWindow(); });
 });
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { quitting = true; config.windows = allRoots(); saveConfig(true); });
+app.on('before-quit', () => { quitting = true; config.windows = folderRoots(); saveConfig(true); });
 app.on('will-quit', () => { ide.stop(); for (const c of ctxs.values()) closeWorkspace(c); saveConfig(true); });
 process.on('exit', () => ide.stop());
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { ide.stop(); app.exit(0); });
